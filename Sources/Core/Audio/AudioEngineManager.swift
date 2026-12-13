@@ -246,6 +246,7 @@ final class AudioEngineManager {
 
     var fftMagnitudes: [Float] = Array(repeating: 0, count: FFTProcessor.binCount)
     var activeSkipSegments: [SkipSegment] = []
+    var isWebPlaybackActive: Bool = false
     var isVisualRenderingActive: Bool = true
     var lastErrorMessage: String?
 
@@ -295,6 +296,9 @@ final class AudioEngineManager {
     private var unshuffledQueue: [TrackSnapshot] = []
     private var accumulatedListenSeconds: TimeInterval = 0
     private var lastTickTimestamp: Date?
+    private var lastWebEndedVideoID: String?
+    private var lastWebEndedAt: Date?
+    private var lastWebNowPlayingSyncAt: Date = .distantPast
 
     private var progressTimer: Timer?
     private var crossfadeTimer: Timer?
@@ -471,9 +475,13 @@ final class AudioEngineManager {
     /// Pauses audio rendering and persists playback timestamp.
     func pause() {
         cancelCrossfadeTimer()
-        currentTime = computeLivePlaybackTime()
-        activePlayerNode.pause()
-        inactivePlayerNode.pause()
+        if isWebPlaybackActive {
+            YouTubeWebController.shared.pause()
+        } else {
+            currentTime = computeLivePlaybackTime()
+            activePlayerNode.pause()
+            inactivePlayerNode.pause()
+        }
         isPlaying = false
         lastTickTimestamp = nil
         stopProgressTimer()
@@ -485,6 +493,15 @@ final class AudioEngineManager {
     /// Resumes audio rendering or reloads the current track if the engine has no active buffer.
     func resume() {
         guard !queue.isEmpty, currentIndex < queue.count else { return }
+
+        if isWebPlaybackActive {
+            NowPlayingManager.shared.activateAudioSession()
+            YouTubeWebController.shared.play()
+            isPlaying = true
+            lastTickTimestamp = Date()
+            updateNowPlayingMetadata()
+            return
+        }
 
         if activeAudioFile == nil {
             let resumeOffset = currentTime
@@ -553,8 +570,18 @@ final class AudioEngineManager {
         persistSessionState()
     }
 
-    /// Seeks sample-accurately within the active audio file.
+    /// Seeks sample-accurately within the active audio file or YouTube Web player.
     func seek(to targetTime: TimeInterval) {
+        if isWebPlaybackActive {
+            let maxTime = duration > 0 ? duration : max(targetTime, 0)
+            let clamped = min(max(0, targetTime), maxTime)
+            currentTime = clamped
+            YouTubeWebController.shared.seek(to: clamped)
+            updateNowPlayingMetadata()
+            persistSessionState()
+            return
+        }
+
         guard let file = activeAudioFile else {
             currentTime = max(0, targetTime)
             return
@@ -681,6 +708,9 @@ final class AudioEngineManager {
         let clamped = min(2.0, max(0.5, rate))
         playbackRate = clamped
         timePitchNode.rate = clamped
+        if isWebPlaybackActive {
+            YouTubeWebController.shared.setPlaybackRate(clamped)
+        }
         syncDSPBypassStates()
         updateNowPlayingMetadata()
         persistAudioSettings()
@@ -835,6 +865,15 @@ final class AudioEngineManager {
         }
 
         defer { isLoadingTrack = false }
+
+        if case .youtubeInnerTube(let videoID) = track.source,
+           await shouldUseWebYouTubeBackend(for: track, videoID: videoID) {
+            startWebPlayback(track: track, videoID: videoID, startOffset: startOffset)
+            return
+        }
+
+        YouTubeWebController.shared.pause()
+        isWebPlaybackActive = false
 
         do {
             let fileURL = try await resolveLocalOrStreamURL(for: track)
@@ -1052,21 +1091,142 @@ final class AudioEngineManager {
         isCrossfading = false
     }
 
-    private func handleProgressTick() {
-        guard isPlaying else { return }
+    private func shouldUseWebYouTubeBackend(for track: TrackSnapshot, videoID: String) async -> Bool {
+        if let offlinePath = track.offlineRelativePath,
+           await StreamCacheManager.shared.resolveLocalURL(relativePath: offlinePath) != nil {
+            return false
+        }
+        if await StreamCacheManager.shared.cachedFileURL(forKey: "\(videoID)_140.m4a") != nil {
+            return false
+        }
+        let customProxy = UserDefaults.standard.string(forKey: "customProxyURL")?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return customProxy.isEmpty
+    }
+
+    private func startWebPlayback(track: TrackSnapshot, videoID: String, startOffset: TimeInterval) {
+        cancelCrossfadeTimer()
+        playbackGenerationID &+= 1
+        playerA.stop()
+        playerB.stop()
+        activeAudioFile = nil
+        stopProgressTimer()
+        removeFFTTap()
+
+        isWebPlaybackActive = true
+        NowPlayingManager.shared.activateAudioSession()
+        duration = max(0, track.duration)
+        currentTime = min(max(0, startOffset), duration > 0 ? duration : max(0, startOffset))
+        isPlaying = true
+        accumulatedListenSeconds = 0
+        lastTickTimestamp = Date()
+        lastWebNowPlayingSyncAt = .distantPast
+
+        YouTubeWebController.shared.loadVideo(videoID: videoID, startOffset: currentTime)
+        YouTubeWebController.shared.setPlaybackRate(playbackRate)
+        updateNowPlayingMetadata()
+    }
+
+    /// Updates native player UI state from the embedded m.youtube.com playback bridge.
+    func handleWebStateUpdate(videoID: String, isPlaying webPlaying: Bool, currentTime webTime: TimeInterval, duration webDuration: TimeInterval) {
+        guard isWebPlaybackActive,
+              let track = currentTrack,
+              case .youtubeInnerTube(let activeVideoID) = track.source else {
+            return
+        }
+        guard videoID.isEmpty || videoID == activeVideoID else { return }
+
+        if webDuration.isFinite && webDuration > 0 {
+            duration = webDuration
+        }
+        if webTime.isFinite && webTime >= 0 {
+            currentTime = duration > 0 ? min(webTime, duration) : webTime
+        }
+
+        let stateChanged = isPlaying != webPlaying
+        isPlaying = webPlaying
 
         let now = Date()
+        let delta: TimeInterval
+        if webPlaying, let lastTick = lastTickTimestamp {
+            delta = min(1.5, max(0, now.timeIntervalSince(lastTick)))
+        } else {
+            delta = 0
+        }
+        lastTickTimestamp = webPlaying ? now : nil
+
+        if applyPlaybackTickEffects(deltaSeconds: delta) {
+            return
+        }
+
+        if stateChanged || now.timeIntervalSince(lastWebNowPlayingSyncAt) >= 2.0 {
+            lastWebNowPlayingSyncAt = now
+            updateNowPlayingMetadata()
+        }
+    }
+
+    /// Advances queue when the embedded m.youtube.com video ends.
+    func handleWebTrackEnded(videoID: String) {
+        guard isWebPlaybackActive,
+              let track = currentTrack,
+              case .youtubeInnerTube(let activeVideoID) = track.source,
+              videoID.isEmpty || videoID == activeVideoID else {
+            return
+        }
+
+        let now = Date()
+        if lastWebEndedVideoID == activeVideoID,
+           let lastAt = lastWebEndedAt,
+           now.timeIntervalSince(lastAt) < 2.0 {
+            return
+        }
+        lastWebEndedVideoID = activeVideoID
+        lastWebEndedAt = now
+
+        if sleepTimerOption == .endOfTrack {
+            sleepTimerOption = .off
+            sleepTimerRemaining = nil
+            pause()
+            seek(to: 0)
+            return
+        }
+
+        if repeatMode == .one {
+            seek(to: 0)
+            resume()
+            return
+        }
+
+        Task {
+            await skipToNext(allowCrossfade: false)
+        }
+    }
+
+    private func handleProgressTick() {
+        guard isPlaying, !isWebPlaybackActive else { return }
+
+        let now = Date()
+        let delta: TimeInterval
         if let lastTick = lastTickTimestamp {
-            accumulatedListenSeconds += max(0, now.timeIntervalSince(lastTick))
+            delta = max(0, now.timeIntervalSince(lastTick))
+        } else {
+            delta = 0
         }
         lastTickTimestamp = now
 
         currentTime = computeLivePlaybackTime()
+        _ = applyPlaybackTickEffects(deltaSeconds: delta)
+    }
+
+    /// Runs shared A-B Loop, SponsorBlock, smart prefetch, crossfade, and Sleep Timer logic.
+    /// Returns true if an immediate seek or track transition was triggered.
+    private func applyPlaybackTickEffects(deltaSeconds: TimeInterval) -> Bool {
+        accumulatedListenSeconds += deltaSeconds
 
         // A-B Loop bounce
         if let pointA = loopPointA, let pointB = loopPointB, pointB > pointA, currentTime >= pointB {
             seek(to: pointA)
-            return
+            return true
         }
 
         // SponsorBlock auto-skip for non-music segments
@@ -1085,7 +1245,7 @@ final class AudioEngineManager {
             } else {
                 seek(to: segment.endTime)
             }
-            return
+            return true
         }
 
         // Smart Next-Track Prefetch at 75% progress or <= 20s remaining
@@ -1102,8 +1262,9 @@ final class AudioEngineManager {
                 }
             }
 
-            // Trigger Equal-Power Crossfade before track end
-            if crossfadeDuration > 0.05,
+            // Trigger Equal-Power Crossfade before track end (native AVAudioEngine tracks only)
+            if !isWebPlaybackActive,
+               crossfadeDuration > 0.05,
                !isCrossfading,
                !hasTriggeredAutoCrossfadeForCurrentTrack,
                repeatMode != .one,
@@ -1114,16 +1275,17 @@ final class AudioEngineManager {
                 Task {
                     await skipToNext(allowCrossfade: true)
                 }
-                return
+                return true
             }
         }
 
         // Timed Sleep Timer with smooth 10-second fade-out
         if case .minutes = sleepTimerOption, let remaining = sleepTimerRemaining {
-            let updatedRemaining = max(0, remaining - 0.05)
+            let step = deltaSeconds > 0 ? deltaSeconds : 0.05
+            let updatedRemaining = max(0, remaining - step)
             sleepTimerRemaining = updatedRemaining
 
-            if updatedRemaining <= 10.0 {
+            if !isWebPlaybackActive && updatedRemaining <= 10.0 {
                 engine.mainMixerNode.outputVolume = Float(max(0.0, updatedRemaining / 10.0))
             }
 
@@ -1132,8 +1294,11 @@ final class AudioEngineManager {
                 sleepTimerRemaining = nil
                 pause()
                 engine.mainMixerNode.outputVolume = 1.0
+                return true
             }
         }
+
+        return false
     }
 
     private func nextTrackCandidate() -> TrackSnapshot? {
@@ -1150,6 +1315,8 @@ final class AudioEngineManager {
     private func stopAndClearQueue() {
         cancelCrossfadeTimer()
         playbackGenerationID &+= 1
+        YouTubeWebController.shared.pause()
+        isWebPlaybackActive = false
         playerA.stop()
         playerB.stop()
         activeAudioFile = nil

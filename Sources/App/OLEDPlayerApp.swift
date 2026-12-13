@@ -43,6 +43,7 @@ struct OLEDPlayerApp: App {
                     nowPlaying.attachAudioEngine(audioEngine)
                     PowerMonitor.shared.startMonitoring()
                     configureAudioSourceHandlers()
+                    configureYouTubeWebBridge()
                     configureListeningHistoryHandler()
                     audioEngine.restoreSessionIfAvailable()
                 }
@@ -70,11 +71,31 @@ struct OLEDPlayerApp: App {
             case .localFile:
                 break
             case .youtubeInnerTube(let videoID):
-                _ = try? await InnerTubeService.shared.fetchCachedAudioURL(for: videoID)
+                let customProxy = UserDefaults.standard.string(forKey: "customProxyURL")?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !customProxy.isEmpty {
+                    _ = try? await InnerTubeService.shared.fetchCachedAudioURL(for: videoID)
+                }
                 _ = await SponsorBlockService.shared.segments(for: videoID)
             case .audiusStream(let trackID):
                 _ = try? await AudiusService.shared.fetchCachedAudioURL(for: trackID)
             }
+        }
+    }
+
+    @MainActor
+    private func configureYouTubeWebBridge() {
+        let controller = YouTubeWebController.shared
+        controller.onStateUpdate = { [audioEngine] videoID, isPlaying, currentTime, duration in
+            audioEngine.handleWebStateUpdate(
+                videoID: videoID,
+                isPlaying: isPlaying,
+                currentTime: currentTime,
+                duration: duration
+            )
+        }
+        controller.onVideoEnded = { [audioEngine] videoID in
+            audioEngine.handleWebTrackEnded(videoID: videoID)
         }
     }
 
@@ -146,7 +167,7 @@ struct MainTabContainerView: View {
                     isVisible: selectedTab == .youtube,
                     accentColor: accentColor
                 )
-                .opacity(selectedTab == .youtube ? 1 : 0)
+                .opacity(selectedTab == .youtube ? 1 : 0.001)
                 .allowsHitTesting(selectedTab == .youtube)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
