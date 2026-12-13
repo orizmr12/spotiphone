@@ -1,0 +1,303 @@
+# OLEDPlayer Build Progress & Architecture Log
+
+## Phase 1: What Was Built
+
+1. **`project.yml`**
+   - XcodeGen specification (`name: OLEDPlayer`, `bundleIdPrefix: com.local`, `deploymentTarget.iOS: "18.0"`).
+   - Single iOS application target `OLEDPlayer` (`PRODUCT_BUNDLE_IDENTIFIER: com.local.oledplayer`, `TARGETED_DEVICE_FAMILY: "1"`, `SWIFT_VERSION: "5.9"`, `INFOPLIST_FILE: Sources/App/Info.plist`).
+   - Zero third-party dependencies (`packages:` omitted); links only Apple system SDK frameworks (`SwiftUI`, `SwiftData`, `AVFoundation`, `AVKit`, `MediaPlayer`, `CoreImage`, `CoreHaptics`, `AppIntents`, `UIKit`, `JavaScriptCore`, `Accelerate`, `UniformTypeIdentifiers`).
+
+2. **`.github/workflows/build-ipa.yml`**
+   - GitHub Actions workflow triggered on `push` (`main`) and `workflow_dispatch`, running on `macos-latest`.
+   - Installs `xcodegen`, generates `OLEDPlayer.xcodeproj`, builds an unsigned Release `OLEDPlayer.app` (`CODE_SIGN_IDENTITY=""`, `CODE_SIGNING_REQUIRED=NO`, `CODE_SIGNING_ALLOWED=NO`), packages `Payload/OLEDPlayer.app` into `OLEDPlayer-unsigned.ipa`, and uploads `OLEDPlayer-unsigned-ipa`.
+
+3. **`Sources/App/Info.plist`**
+   - Configures `UIBackgroundModes: ["audio"]`, `UIUserInterfaceStyle: "Dark"`, `UISupportedInterfaceOrientations: ["UIInterfaceOrientationPortrait"]`, `UIFileSharingEnabled: true`, `LSSupportsOpeningDocumentsInPlace: true`, `NSAppTransportSecurity.NSAllowsArbitraryLoads: true`, and True-Black `UILaunchScreen`.
+
+4. **`Sources/App/OLEDPlayerApp.swift`**
+   - `@main struct OLEDPlayerApp: App`
+   - `struct Phase1BootstrapRootView: View`
+   - Initializes `ModelContainer(for: Track.self, Playlist.self, PlayHistoryEvent.self)` safely with an in-memory fallback, enforces `.preferredColorScheme(.dark)`, prepares `HapticsManager.shared`, wires `NowPlayingManager.shared.attachAudioEngine(AudioEngineManager.shared)`, and calls `AudioEngineManager.shared.restoreSessionIfAvailable()`.
+
+5. **`Sources/Core/Persistence/Models.swift`**
+   - `enum TrackSource: Codable, Hashable, Sendable` (`.localFile(relativePath: String)`, `.youtubeInnerTube(videoID: String)`, `.audiusStream(trackID: String)`), plus `var sourceTypeLabel: String` and `var streamCacheKey: String?`.
+   - `struct TrackSnapshot: Codable, Hashable, Identifiable, Sendable`
+   - `@Model final class Track` with `id`, `title`, `artist`, `album`, `duration`, `source`, `artworkURL`, `cachedArtworkData`, `isSavedOffline`, `offlineRelativePath`, `isFavorite`, `playCount`, `dateAdded`, `lastPlayedAt`, and `func snapshot() -> TrackSnapshot`.
+   - `@Model final class Playlist` with `id`, `name`, `subtitle`, `symbolName`, `accentHex`, `createdAt`, `trackOrderIDs`, `@Relationship(deleteRule: .nullify) var tracks: [Track]`, and `var orderedTracks: [Track]`.
+   - `@Model final class PlayHistoryEvent` with `id`, `trackID`, `trackTitle`, `artistName`, `sourceType`, `playedAt`, `secondsListened`.
+
+6. **`Sources/Core/Audio/StreamCacheManager.swift`**
+   - `enum CacheError: LocalizedError, Sendable`
+   - `actor StreamCacheManager` (`static let shared`, `maxCacheBytes = 524_288_000`, `evictionWatermarkBytes = 445_644_800`)
+   - Public methods:
+     - `func cachedFileURL(forKey key: String) -> URL?`
+     - `func storeFile(from tempURL: URL, forKey key: String) throws -> URL`
+     - `func storeData(_ data: Data, forKey key: String) throws -> URL`
+     - `func promoteToOffline(cachedURL: URL, fileName: String) throws -> String`
+     - `func resolveLocalURL(relativePath: String) -> URL?`
+     - `func localAudioDirectoryURL() throws -> URL`
+     - `func offlineAudioDirectoryURL() throws -> URL`
+     - `func currentCacheSizeBytes() -> Int64`
+     - `func purgeAllCache() throws`
+
+7. **`Sources/Core/Audio/HapticsManager.swift`**
+   - `@Observable @MainActor final class HapticsManager` (`static let shared`)
+   - Public methods: `prepare()`, `vinylNeedleDrop()`, `eqZeroDetent()`, `swipeQueueConfirm()`, `playPauseTap()`, `selectionTick()`.
+
+8. **`Sources/Core/Audio/NowPlayingManager.swift`**
+   - `@Observable @MainActor final class NowPlayingManager` (`static let shared`)
+   - Public methods:
+     - `func attachAudioEngine(_ engine: AudioEngineManager)`
+     - `func configureAudioSession()`
+     - `func activateAudioSession()`
+     - `func updateNowPlaying(title:artist:album:duration:elapsedTime:playbackRate:artworkData:)`
+     - `func clearNowPlaying()`
+
+9. **`Sources/Core/Audio/AudioEngineManager.swift`**
+   - `enum AudioEngineError: LocalizedError, Sendable`
+   - `enum RepeatMode: String, Codable, CaseIterable, Sendable` (`.off`, `.all`, `.one`)
+   - `enum SleepTimerOption: Equatable, Sendable` (`.off`, `.minutes(Int)`, `.endOfTrack`)
+   - `enum Deck: Sendable` (`.a`, `.b`)
+   - `struct EQBandConfig: Identifiable, Codable, Hashable, Sendable`
+   - `enum EQPreset: String, CaseIterable, Codable, Sendable` (`gainsDB: [Float]`)
+   - `final class FFTProcessor: @unchecked Sendable` (`func process(buffer: AVAudioPCMBuffer) -> [Float]`)
+   - `@Observable @MainActor final class AudioEngineManager` (`static let shared`)
+   - Public methods:
+     - `func play(tracks: [TrackSnapshot], startIndex: Int = 0) async`
+     - `func enqueueNext(_ track: TrackSnapshot)`
+     - `func appendToQueue(_ track: TrackSnapshot)`
+     - `func moveQueueItem(from source: IndexSet, to destination: Int)`
+     - `func removeQueueItem(at offsets: IndexSet)`
+     - `func togglePlayPause()`
+     - `func pause()`
+     - `func resume()`
+     - `func skipToNext(allowCrossfade: Bool = true) async`
+     - `func skipToPrevious() async`
+     - `func seek(to targetTime: TimeInterval)`
+     - `func toggleShuffle()`
+     - `func cycleRepeatMode()`
+     - `func setEQGain(bandIndex: Int, gainDB: Float)`
+     - `func applyEQPreset(_ preset: EQPreset)`
+     - `func setPlaybackRate(_ rate: Float)`
+     - `func setPitchCents(_ cents: Float)`
+     - `func setReverbWetDryMix(_ mix: Float)`
+     - `func setLimiterEnabled(_ enabled: Bool)`
+     - `func setCrossfadeDuration(_ seconds: TimeInterval)`
+     - `func syncDSPBypassStates()`
+     - `func setLoopPointA()`, `func setLoopPointB()`, `func clearABLoop()`
+     - `func setSleepTimer(_ option: SleepTimerOption)`
+     - `func setVisualRenderingActive(_ active: Bool)`
+     - `func restoreSessionIfAvailable()`
+
+---
+
+## Phase 1: How The Code Works
+
+1. **CoreAudio Signal Graph & Idle DSP Bypass**
+   - `AudioEngineManager` attaches and wires a dual-deck pipeline:
+     `playerA` & `playerB` -> `crossfadeMixer` -> `timePitchNode` -> `eqNode` (6 parametric bands: `60 Hz`, `150 Hz`, `400 Hz`, `1 kHz`, `2.4 kHz`, `15 kHz`) -> `reverbNode` -> `limiterNode` (`kAudioUnitSubType_PeakLimiter`) -> `engine.mainMixerNode` -> `engine.outputNode`.
+   - `syncDSPBypassStates()` automatically sets `timePitchNode.bypass = true` when rate is `1.0x` and pitch is `0` cents, `reverbNode.bypass = true` when wet/dry mix is `0%`, and `eqNode.bypass = true` when all 6 bands are flat (`0 dB`), eliminating idle DSP CPU/battery overhead.
+
+2. **Dual-Deck Equal-Power Crossfade, Gapless, A-B Loop & Sleep Timer**
+   - When `crossfadeDuration > 0.05` and playback approaches `duration - crossfadeDuration` (or manual `skipToNext`), `beginEqualPowerCrossfade(...)` schedules the incoming `AVAudioFile` on the inactive deck at `volume = 0.0` and steps a `16 ms` (`60 Hz`) timer applying outgoing `cos((pi / 2) * t)` and incoming `sin((pi / 2) * t)` before stopping the outgoing deck at `t = 1`.
+   - When `crossfadeDuration <= 0.05`, `scheduleSegment(_:startingFrame:frameCount:at:completionCallbackType: .dataPlayedBack)` handles playback with a `playbackGenerationID` token to discard stale callbacks after seeks or skips.
+   - `handleProgressTick()` (`50 ms`) enforces A-B looping (`loopPointA` / `loopPointB`), triggers smart prefetching once `>= 75%` progress or `<= 20s` remains, and drives the Sleep Timer's 10-second `engine.mainMixerNode.outputVolume` fade-out before pausing and restoring volume to `1.0`.
+
+3. **32-Band `vDSP` FFT Visualizer Tap & Power Gate**
+   - `FFTProcessor` pre-allocates `vDSP_create_fftsetup` (1024-point real radix-2 FFT), a Hann window (`vDSP_hann_window`), and 32 logarithmic bins spanning `20 Hz` to `16 kHz`.
+   - `eqNode.installTap(onBus: 0, bufferSize: 1024, ...)` is installed ONLY while `isPlaying && isVisualRenderingActive`. Phase 4's `PowerMonitor` can call `AudioEngineManager.shared.setVisualRenderingActive(false)` to remove the tap and zero `fftMagnitudes` immediately.
+
+4. **LRU Stream Cache & Concurrency Boundaries**
+   - `StreamCacheManager` is a Swift `actor` managing `Library/Caches/StreamCache/`, `Documents/OfflineAudio/`, and `Documents/LocalAudio/`. Cache hits refresh `.contentModificationDateKey`; writes exceeding `524_288_000` bytes (500 MB) evict oldest-modified entries down to `445_644_800` bytes (425 MB).
+   - UI managers (`AudioEngineManager`, `NowPlayingManager`, `HapticsManager`) are `@Observable @MainActor`. Cross-actor media passing uses `Sendable` `TrackSnapshot` structs rather than SwiftData `@Model` classes.
+   - `NowPlayingManager` configures `AVAudioSession` with `.playback` and `options: []` (non-mixable for Lock Screen / Dynamic Island eligibility), registers `MPRemoteCommandCenter` targets, caches `MPMediaItemArtwork` by data hash, and pauses on `.oldDeviceUnavailable` route changes or audio interruptions.
+
+5. **Exact Integration Hooks for Phase 2**
+   - **`AudioEngineManager.shared.resolveTrackURLHandler`**: `(@Sendable (TrackSnapshot) async throws -> URL)?` — Set this in Phase 2 to resolve `.youtubeInnerTube(videoID:)` (`itag 140` burst download) and `.audiusStream(trackID:)` into `StreamCacheManager.shared` and return the cached local file `URL`. Note: `AudioEngineManager` already checks `offlineRelativePath`, `.localFile(relativePath:)`, and `StreamCacheManager.shared.cachedFileURL(forKey:)` before calling `resolveTrackURLHandler`.
+   - **`AudioEngineManager.shared.prefetchTrackHandler`**: `(@Sendable (TrackSnapshot) async -> Void)?` — Set this in Phase 2 to warm `StreamCacheManager.shared` when a track crosses 75% progress or has `<= 20s` remaining.
+   - **`AudioEngineManager.shared.onTrackFinishedListening`**: `(@MainActor (TrackSnapshot, TimeInterval) -> Void)?` — Hook for Phase 3/4 to persist `PlayHistoryEvent` records in SwiftData.
+   - **`StreamCacheManager.shared.localAudioDirectoryURL()`**: Destination directory for Phase 2 `LocalFileImporter` (`Documents/LocalAudio/<UUID>.<ext>`).
+
+---
+
+## Phase 2: What Was Built
+
+1. **`Sources/Core/Sources/LocalFileImporter.swift`**
+   - `enum LocalImportError: LocalizedError, Sendable`
+   - `struct ImportedAudioMetadata: Sendable` (`title`, `artist`, `album`, `duration`, `artworkData`, `relativePath`)
+   - `enum LocalFileImporter`:
+     - `static let supportedContentTypes: [UTType]` (`.mp3`, `.mpeg4Audio`, `.wav`, `flac`)
+     - `static func importAudioFile(from securityScopedURL: URL) async throws -> ImportedAudioMetadata`
+     - `@MainActor static func importFiles(from urls: [URL], into modelContext: ModelContext) async throws -> [Track]`
+
+2. **`Sources/Core/Sources/InnerTubeService.swift`**
+   - `enum InnerTubeError: LocalizedError, Sendable`
+   - `struct YouTubePlaylistImport: Sendable` (`playlistID`, `title`, `subtitle`, `tracks`)
+   - `actor InnerTubeService` (`static let shared`):
+     - `nonisolated static func sanitizeTitle(_ rawTitle: String) -> String`
+     - `nonisolated static func extractPlaylistID(from input: String) -> String?`
+     - `func searchTracks(query: String, limit: Int = 25) async throws -> [TrackSnapshot]`
+     - `func fetchPlaylist(urlOrID: String) async throws -> YouTubePlaylistImport`
+     - `@MainActor static func importPlaylist(urlOrID: String, into modelContext: ModelContext) async throws -> Playlist`
+     - `func resolveAudioStreamURL(for videoID: String) async throws -> URL`
+     - `func fetchCachedAudioURL(for videoID: String) async throws -> URL`
+
+3. **`Sources/Core/Sources/SponsorBlockService.swift`**
+   - `struct SkipSegment: Codable, Hashable, Sendable` (`uuid`, `category`, `startTime`, `endTime`)
+   - `actor SponsorBlockService` (`static let shared`):
+     - `func segments(for videoID: String) async -> [SkipSegment]`
+     - `func clearCache()`
+
+4. **`Sources/Core/Sources/AudiusService.swift`**
+   - `enum AudiusError: LocalizedError, Sendable`
+   - `actor AudiusService` (`static let shared`):
+     - `func searchTracks(query: String, limit: Int = 25) async throws -> [TrackSnapshot]`
+     - `func fetchCachedAudioURL(for trackID: String) async throws -> URL`
+
+5. **Updates to `Sources/Core/Audio/AudioEngineManager.swift` & `Sources/App/OLEDPlayerApp.swift`**
+   - Added `var activeSkipSegments: [SkipSegment]` and SponsorBlock automatic non-music segment skipping inside `AudioEngineManager`.
+   - Wired `audioEngine.resolveTrackURLHandler` and `audioEngine.prefetchTrackHandler` in `OLEDPlayerApp.configureAudioSourceHandlers()` to resolve & prefetch `.youtubeInnerTube` and `.audiusStream` sources into `StreamCacheManager`.
+
+---
+
+## Phase 2: How The Code Works
+
+1. **Local Audio Importing & Artwork Downsampling**
+   - `LocalFileImporter.importAudioFile(from:)` acquires security-scoped access, copies `.mp3`/`.m4a`/`.flac`/`.wav` files into `Documents/LocalAudio/<UUID>.<ext>`, loads `AVURLAsset` `.duration` and `.commonMetadata` asynchronously, and downsamples embedded artwork via `UIGraphicsImageRenderer` to at most `480×480` JPEG (`0.8` quality). `importFiles(from:into:)` inserts ready-to-play offline `Track` models into SwiftData.
+
+2. **Audio-Only Native Swift InnerTube Pipeline (Zero Video Playback)**
+   - **Search & Playlist Import:** `InnerTubeService` posts to `/youtubei/v1/search` (with music filter params `EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D`) and `/youtubei/v1/browse` (`VL<playlistID>`), parsing `videoRenderer`, `playlistVideoRenderer`, and `musicResponsiveListItemRenderer` items with `sanitizeTitle(_:)` and static `hqdefault.jpg` artwork URLs.
+   - **Stream Resolution (`itag 140` / `audio/mp4`):** `resolveAudioStreamURL(for:)` cascades through `IOS` client (`iPhone18,2` / `iOS 19.0`), `TVHTML5_SIMPLY_EMBEDDED_PLAYER` client, and an optional user-configured `customProxyURL` (Invidious `/api/v1/videos/` or Piped `/streams/`). Adaptive formats are filtered strictly for `itag == 140` or `audio/mp4` (all video tracks discarded). Protected `signatureCipher` / `n`-throttle transforms are evaluated on-device using `JavaScriptCore` (`JSContext`) against the cached YouTube `base.js`.
+   - **Burst-to-Cache:** `fetchCachedAudioURL(for:)` checks `StreamCacheManager.shared.cachedFileURL(forKey: "\(videoID)_140.m4a")` first, then downloads via `URLSession` directly into the 500 MB LRU `StreamCache` so the cellular/Wi-Fi modem can return to sleep while `AVAudioEngine` decodes on A19 Pro hardware AAC silicon.
+
+3. **SponsorBlock & Audius Integration**
+   - When a `.youtubeInnerTube` track starts in `AudioEngineManager`, `SponsorBlockService.shared.segments(for:)` fetches `sponsor`, `intro`, `outro`, `selfpromo`, and `music_offtopic` intervals (respecting `UserDefaults` key `"sponsorBlockEnabled"`, default `true`). `handleProgressTick()` skips matched intervals once per track via `skippedSegmentUUIDs` to prevent seek loops.
+   - `AudiusService` discovers healthy discovery nodes from `https://api.audius.co`, searches `/v1/tracks/search`, and burst-downloads `/v1/tracks/<id>/stream` into `StreamCacheManager` under `audius_<trackID>.m4a`.
+
+4. **Exact Integration Hooks for Phase 3**
+   - **Search View:** Call `await InnerTubeService.shared.searchTracks(query:)` and `await AudiusService.shared.searchTracks(query:)` for remote tabs, returning `[TrackSnapshot]` ready for `AudioEngineManager.shared.play(tracks:startIndex:)`, `enqueueNext(_:)`, `appendToQueue(_:)`, or saving to SwiftData `Track` / `Playlist`.
+   - **YouTube Playlist Importer UI:** Call `try await InnerTubeService.importPlaylist(urlOrID: input, into: modelContext)` from `LibraryView`.
+   - **Local File Importer UI:** Present `.fileImporter(allowedContentTypes: LocalFileImporter.supportedContentTypes, allowsMultipleSelection: true)` and call `try await LocalFileImporter.importFiles(from: urls, into: modelContext)`.
+   - **Batch Offline Saving (`PlaylistDetailView`):** For `.youtubeInnerTube(videoID:)` / `.audiusStream(trackID:)`, call `InnerTubeService.shared.fetchCachedAudioURL(for:)` or `AudiusService.shared.fetchCachedAudioURL(for:)`, then `StreamCacheManager.shared.promoteToOffline(cachedURL:fileName:)` and set `track.isSavedOffline = true` & `track.offlineRelativePath`.
+   - **Settings Keys:** `"sponsorBlockEnabled"` (`Bool`, default `true`) and `"customProxyURL"` (`String`, default `""`).
+
+---
+
+## Phase 3: What Was Built
+
+1. **`Sources/Core/Lyrics/LRCLIBService.swift`**
+   - `struct LyricLine: Identifiable, Hashable, Sendable` (`id`, `timestamp`, `text`)
+   - `struct LyricsDocument: Sendable` (`lines`, `plainLyrics`, `isSynced`)
+   - `actor LRCLIBService` (`static let shared`):
+     - `func fetchLyrics(title: String, artist: String, duration: TimeInterval) async -> LyricsDocument?`
+     - `nonisolated static func parseLRC(_ lrcText: String) -> [LyricLine]`
+     - `nonisolated static func activeLineIndex(in lines: [LyricLine], at currentTime: TimeInterval) -> Int?`
+
+2. **`Sources/UI/Theme/OLEDTheme.swift`**
+   - `enum OLEDTheme` (`canvas`, `surfaceCard`, `surfaceElevated`, `hairline`, `accentDefault`, `bottomDockClearance = 136`, `playlistPaletteHexes`, `playlistSymbols`, `formatTime(_:)`, `formatBytes(_:)`)
+   - `extension Color { init(hex: String) }`
+   - `struct ArtworkView: View`
+
+3. **`Sources/UI/Components/`**
+   - `AmbientMeshBackground.swift` — `struct AmbientMeshBackground: View` (4-color `CoreImage` `CIKMeans` radial mesh over `#000000`, capped at `0.28` opacity, `TimelineView` pause-gated).
+   - `InteractiveAlbumArt.swift` — `enum ArtworkDisplayMode`, `struct InteractiveAlbumArt: View` (`340×340pt` Cover with 3D tilt, swipe-to-skip, double-tap Favorite + grooved Vinyl with animated tonearm and `HapticsManager.vinylNeedleDrop()`).
+   - `SpectrumVisualizerView.swift` — `struct SpectrumVisualizerView: View` (32-bar `Canvas` FFT visualizer with asymmetric attack/decay smoothing).
+   - `AudioRoutePickerButton.swift` — `struct AudioRoutePickerButton: UIViewRepresentable` (wrapping `AVRoutePickerView` with `prioritizesVideoDevices = false`).
+   - `SyncedLyricsView.swift` — `struct SyncedLyricsView: View` (`24pt` bold active line, depth-of-field blur, tap-to-seek).
+   - `MiniPlayerBar.swift` — `struct MiniPlayerBar: View` (thumb-zone glass pill above `FloatingTabDock`).
+   - `FloatingTabDock.swift` — `enum AppTab`, `struct FloatingTabDock: View` (`Home`, `Search`, `Library`, `Settings`).
+
+4. **`Sources/UI/Screens/`**
+   - `HomeView.swift` — `struct HomeView: View` (`2×4` Quick Picks grid, Heavy Rotation shelf, Recently Played list).
+   - `SearchView.swift` — `enum SearchSourceTab`, `struct SearchView: View` (bottom-anchored thumb search bar + `Library | YouTube | Audius` switcher, `350ms` debounce, swipe `Play Next` / `Queue`, context menu `Add to Playlist`, `Save Offline`, `Toggle Favorite`).
+   - `LibraryView.swift` — `enum SmartPlaylistKind`, `struct LibraryView: View` (`2×2` Smart Playlists grid, custom playlists, `CreatePlaylistSheet`, `ImportYouTubePlaylistSheet`, `.fileImporter` for local MP3/M4A/FLAC/WAV).
+   - `PlaylistDetailView.swift` — `struct PlaylistDetailView: View` (Play All / Shuffle, batch `Download Entire Playlist Offline` with progress bar, `onMove` drag-to-reorder updating `trackOrderIDs`, swipe-to-remove, inline `EditTrackMetadataSheet`).
+   - `NowPlayingSheet.swift` — `struct NowPlayingSheet: View` (full-screen 6.9" player with `AmbientMeshBackground`, `InteractiveAlbumArt` / `SyncedLyricsView` switcher, `SpectrumVisualizerView`, bottom scrubber, `68×68pt` Play/Pause, `AudioRoutePickerButton`, Sleep Timer menu, A-B Loop toggle, and triggers for Queue, EQ, Driving Mode).
+   - `QueueSheet.swift` — `struct QueueSheet: View` (drag-to-reorder Up Next queue, shuffle, repeat modes).
+   - `EqualizerSheet.swift` — `struct EqualizerSheet: View` (6-band EQ with `0 dB` detents, presets, Speed/Pitch & Studio Reverb, Slowed + Reverb shortcut, Limiter toggle, `0–12s` crossfade slider).
+   - `DrivingModeView.swift` — `struct DrivingModeView: View` (oversized high-contrast Driving/Gym UI).
+   - `SettingsView.swift` — `struct SettingsView: View` (Stream Cache size readout + Purge Cache, `sponsorBlockEnabled` toggle, `customProxyURL` text field).
+
+5. **`Sources/App/OLEDPlayerApp.swift`**
+   - Replaced `Phase1BootstrapRootView` with `MainTabContainerView` hosting the 4 tabs, `MiniPlayerBar`, `FloatingTabDock`, `NowPlayingSheet`, non-intrusive error toast banner, and `onTrackFinishedListening` SwiftData history persistence.
+
+---
+
+## Phase 3: How The Code Works
+
+1. **Ergonomic 6.9-Inch True-Black OLED Architecture**
+   - Every root view, sheet, and modal renders on `#000000` (`OLEDTheme.canvas`) with `#0E0E11` / `#16161A` elevated cards and `0.5pt` hairlines (`OLEDTheme.hairline`).
+   - Primary controls (`FloatingTabDock`, `MiniPlayerBar`, `SearchView` input/source bar, and `NowPlayingSheet` scrubber + `68×68pt` transport cluster) are anchored in the lower thumb-reachable zone, with `OLEDTheme.bottomDockClearance = 136` preventing scroll content from hiding behind the floating dock.
+
+2. **Signature Motion & LTPO Pause Discipline**
+   - `AmbientMeshBackground`, `InteractiveAlbumArt` (Vinyl rotation), `SpectrumVisualizerView`, and `SyncedLyricsView` all gate animation/blur work on `audioEngine.isVisualRenderingActive` (and `@Environment(\.accessibilityReduceMotion)`).
+   - When Phase 4's `PowerMonitor` sets `AudioEngineManager.shared.setVisualRenderingActive(false)`, `TimelineView` pauses and the `vDSP` FFT tap is removed, allowing the 6.9" LTPO OLED panel to drop to `1–10 Hz`.
+
+3. **Lyrics & Playlist Persistence**
+   - `LRCLIBService` queries `lrclib.net/api/get` with `/api/search` fallback, parses `[mm:ss.xx]` timestamps, and uses `O(log n)` binary search (`activeLineIndex(in:at:)`) so 60/120Hz progress updates stay O(log n).
+   - `PlaylistDetailView` persists drag-to-reorder changes directly into `Playlist.trackOrderIDs` and supports batch offline downloading by resolving `.youtubeInnerTube` / `.audiusStream` streams via `InnerTubeService` / `AudiusService` and promoting them into `Documents/OfflineAudio/` via `StreamCacheManager.shared.promoteToOffline(...)`.
+
+4. **Exact Integration Hooks for Phase 4**
+   - **`PowerMonitor.shared` (`Sources/Core/Power/PowerMonitor.swift`)**: Call `AudioEngineManager.shared.setVisualRenderingActive(...)` from `PowerMonitor` (and wire `PowerMonitor` lifecycle observation in `OLEDPlayerApp` + Low Power Visuals Override toggle in `SettingsView`).
+   - **`AppIntents.swift` (`Sources/App/AppIntents.swift`)**: Drive `AudioEngineManager.shared.togglePlayPause()`, `play(tracks:startIndex:)`, and present `DrivingModeView` via a deep-link flag or notification observed by `MainTabContainerView` in `OLEDPlayerApp.swift`.
+   - **`WrappedReceiptSheet.swift` & `LibraryBackupManager.swift`**: Link from `SettingsView` (and/or `LibraryView`) using `PlayHistoryEvent`, `Track`, `Playlist`, and `AudioEngineManager` EQ settings.
+
+---
+
+## Phase 4: What Was Built
+
+1. **`Sources/Core/Power/PowerMonitor.swift`**
+   - `@Observable @MainActor final class PowerMonitor` (`static let shared`):
+     - Properties: `isBackgrounded`, `isScreenLocked`, `isBrightnessZero`, `isLowPowerMode`, `lowPowerVisualsOverride` (persisted via `"lowPowerVisualsOverride"`), `isVisualRenderingActive`.
+     - Public methods: `func startMonitoring()`, `func setLowPowerVisualsOverride(_ enabled: Bool)`.
+
+2. **`Sources/App/AppIntents.swift`**
+   - `extension Notification.Name` (`oledPlayerOpenDrivingMode`)
+   - `struct PlaylistEntity: AppEntity, Sendable` & `struct PlaylistEntityQuery: EntityStringQuery`
+   - `struct TogglePlaybackIntent: AppIntent` ("Toggle Music in OLEDPlayer")
+   - `struct PlayFavoritesIntent: AppIntent` ("Shuffle Favorites in OLEDPlayer")
+   - `struct OpenDrivingModeIntent: AppIntent` ("Start Driving Mode in OLEDPlayer")
+   - `struct PlayNamedPlaylistIntent: AppIntent` ("Play Playlist in OLEDPlayer")
+   - `struct OLEDPlayerShortcuts: AppShortcutsProvider`
+
+3. **`Sources/UI/Screens/WrappedReceiptSheet.swift`**
+   - `struct ReceiptPNGTransfer: Transferable`
+   - `struct WrappedReceiptSummary` (`build(from:)`)
+   - `struct WrappedReceiptSheet: View` (renders a `1320×2868` True-Black `#000000` PNG receipt via `ImageRenderer` at `3.0x` scale and shares via `ShareLink`).
+
+4. **`Sources/Core/Persistence/LibraryBackupManager.swift`**
+   - `enum BackupError: LocalizedError, Sendable`
+   - `struct OLEDLibraryBackup: Codable, Sendable`, `struct BackupRestoreSummary: Sendable`, `struct OLEDLibraryBackupDocument: FileDocument`
+   - `actor LibraryBackupManager` (`static let shared`):
+     - `func encodeBackup(_ backup: OLEDLibraryBackup) throws -> Data`
+     - `func decodeBackup(from securityScopedURL: URL) throws -> OLEDLibraryBackup`
+     - `@MainActor static func buildBackup(from modelContext: ModelContext, audioEngine: AudioEngineManager) -> OLEDLibraryBackup`
+     - `@MainActor static func restoreBackup(_ backup: OLEDLibraryBackup, into modelContext: ModelContext, audioEngine: AudioEngineManager) throws -> BackupRestoreSummary`
+
+5. **Updates to `Sources/UI/Screens/SettingsView.swift`, `Sources/UI/Screens/LibraryView.swift`, & `Sources/App/OLEDPlayerApp.swift`**
+   - Wired `PowerMonitor.shared` monitoring on startup and `Low Power Visuals Override` toggle in `SettingsView`.
+   - Wired `WrappedReceiptSheet` launcher in `SettingsView`.
+   - Wired `.fileExporter` / `.fileImporter` JSON backup & restore in `SettingsView` and quick JSON export in `LibraryView`.
+   - Exposed `OLEDPlayerApp.sharedModelContainer` for `AppIntents` and observed `.oledPlayerOpenDrivingMode` in `MainTabContainerView` to open `DrivingModeView`.
+
+---
+
+## Phase 4: How The Code Works
+
+1. **PowerMonitor LTPO & DSP Gate**
+   - `PowerMonitor` observes `UIApplication.didEnterBackgroundNotification`, `willEnterForegroundNotification`, `didBecomeActiveNotification`, `protectedDataWillBecomeUnavailableNotification`, `protectedDataDidBecomeAvailableNotification`, `UIScreen.brightnessDidChangeNotification`, and `NSProcessInfoPowerStateDidChange`.
+   - Whenever the app enters background, locks (`protectedDataWillBecomeUnavailable`), drops brightness to `<= 0.01`, or enters iOS Low Power Mode (unless `lowPowerVisualsOverride` is enabled), `recomputeVisualGate()` sets `isVisualRenderingActive = false`, calling `AudioEngineManager.shared.setVisualRenderingActive(false)` to remove the `vDSP` FFT tap, pause `TimelineView` animations (`AmbientMeshBackground`, `InteractiveAlbumArt` vinyl spin), and call `syncDSPBypassStates()` so unused DSP nodes draw zero idle battery.
+
+2. **iPhone 17 Pro Max Action Button & Siri (`AppIntents`)**
+   - `OLEDPlayerShortcuts` exposes `TogglePlaybackIntent`, `PlayFavoritesIntent`, `OpenDrivingModeIntent`, and `PlayNamedPlaylistIntent` (with `PlaylistEntityQuery` querying `OLEDPlayerApp.sharedModelContainer`). Background intents run with `openAppWhenRun = false` directly against `AudioEngineManager.shared`, while `OpenDrivingModeIntent` foregrounds the app and posts `.oledPlayerOpenDrivingMode` to present `DrivingModeView`.
+
+3. **True-Black `1320×2868` Wrapped Receipt & Portable JSON Backup**
+   - `WrappedReceiptSheet` aggregates `PlayHistoryEvent` records into total plays, total listening duration, top 5 tracks, top 5 artists, and source breakdown, then rasterizes `OLEDReceiptCardView` (`440×956 @ 3.0x = 1320×2868`) via `ImageRenderer` into `ReceiptPNGTransfer` for native `ShareLink` export.
+   - `LibraryBackupManager` serializes and restores `Track`s (preserving YouTube `videoID`s and Audius `trackID`s), `Playlist`s (preserving `trackOrderIDs`, icons, and accent colors), `PlayHistoryEvent` logs, and EQ/DSP settings via `.fileExporter` and `.fileImporter`, deduplicating safely on import so libraries survive weekly 7-day Sideloadly re-signs.
+
+---
+
+## Rebrand & App Icon: Spotiphone
+
+- Renamed XcodeGen project, target, bundle ID (`com.local.spotiphone`), GitHub Actions `.ipa` output (`Spotiphone-unsigned.ipa`), `Info.plist` display/bundle name (`Spotiphone`), `AppIntents` titles, `WrappedReceiptSheet` header, backup default filename (`Spotiphone-Backup`), and `AudiusService` `app_name` to **Spotiphone**.
+- Added `Sources/Resources/Assets.xcassets/Contents.json` and `Sources/Resources/Assets.xcassets/AppIcon.appiconset/` (`Contents.json` + `1024×1024` opaque PNG `AppIcon.png` wired via `ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon` in `project.yml`).

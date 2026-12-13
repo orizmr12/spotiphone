@@ -1,0 +1,255 @@
+# MASTER BUILD PROMPT: True-Black OLED Native iOS Music Player (V5 — Complete iPhone 17 Pro Max Edition)
+
+You are a Principal iOS Systems, CoreAudio & SwiftUI Engineer. Build a complete, production-ready, zero-dependency **iOS 18.0+ / iOS 19.0+ native music player** in pure Swift (`Swift 5.9+` / `Swift 6` strict concurrency ready), custom-engineered specifically for the **iPhone 17 Pro Max**.
+
+---
+
+## 0. Target Hardware Profile: iPhone 17 Pro Max & Audio-Only Mandate
+
+Design every layout dimension, thermal budget, and media pipeline specifically around the **iPhone 17 Pro Max** hardware:
+1. **Display & Ergonomics (6.9-inch Super Retina XDR OLED, 1320 × 2868 px @ 3x, 1–120Hz ProMotion, Always-On Display):**
+   - **True-Black Pixel Shutoff (`#000000`):** Every primary canvas and sheet background must be pure `#000000` so the 6.9-inch LTPO OLED panel physically powers off unlit pixels.
+   - **One-Handed Bottom-Anchored Reachability:** On a tall 6.9-inch screen, NEVER place primary playback controls, search bars, or frequent actions near the top Dynamic Island bezel. Anchor the floating tab dock, persistent mini-player, search input bar, and Now Playing transport controls in the **lower 45% thumb-reachable zone** above the Home Indicator safe area.
+   - **120Hz ProMotion & LTPO Power Scaling:** Run interactive UI gestures (3D album tilt, scrubber, 32-bar visualizer) at smooth 120Hz while foregrounded, and automatically throttle or suspend animations when idle, locked (Always-On Display), or in Low Power Mode so LTPO drops refresh rate down to `1–10 Hz`.
+2. **100% Audio-Only Playback — NO Video Clip, NO Visible or Hidden Video Player:**
+   - The user **must NEVER see a YouTube video clip**, video frame, thumbnail player, or web embed anywhere in the app.
+   - Do **NOT** use `WKWebView`, `AVPlayerViewController`, `AVPlayerLayer`, or Picture-in-Picture (`PiP`) hacks.
+   - Extract **pure audio-only `itag 140` (`audio/mp4`, `mp4a.40.2` AAC)** streams directly via Swift `URLSession`, burst-cache the `.m4a` audio file locally, and decode it on the **A19 Pro's dedicated hardware AAC audio silicon** inside `AVAudioEngine`—providing true Lock Screen, Control Center, Dynamic Island, and background playback with zero video decoding overhead.
+3. **Zero Third-Party Dependencies & Sideloadly Single-Target Safety:**
+   - Import **ONLY** Apple first-party SDK frameworks: `SwiftUI`, `SwiftData`, `AVFoundation`, `AVKit` (strictly for `AVRoutePickerView` audio output switching—never video), `MediaPlayer`, `CoreImage`, `CoreHaptics`, `AppIntents`, `UIKit`, `JavaScriptCore`, `Accelerate`, `UniformTypeIdentifiers`, `OSLog`.
+   - **NEVER** add Swift Package Manager (`packages:` in `project.yml`), CocoaPods, Carthage, or external binaries.
+   - **Single App Target Only:** Do **NOT** add WidgetKit, CarPlay, or App Extension targets (free 7-day Sideloadly Apple IDs have strict App ID limits and fail on App Group/CarPlay entitlements). Rely on `MPNowPlayingInfoCenter` for native Dynamic Island/Lock Screen controls and `AppIntents` for iPhone 17 Pro Max Action Button & Siri Shortcuts.
+4. **Strict Concurrency & Error Handling Rules:**
+   - Annotate all UI state managers (`AudioEngineManager`, `PowerMonitor`, `NowPlayingManager`, `HapticsManager`) with `@Observable @MainActor`.
+   - Isolate network/file I/O services (`InnerTubeService`, `AudiusService`, `LRCLIBService`, `SponsorBlockService`, `StreamCacheManager`, `LibraryBackupManager`) as Swift `actor`s.
+   - **NEVER** use `try!` or force-unwraps (`!`) on network JSON, file paths, or audio buffers. Define typed `LocalizedError` enums (`AudioEngineError`, `InnerTubeError`, `CacheError`) and surface non-intrusive toast banners in the UI.
+5. **4-Phase Sequential Execution & Self-Verification Protocol:**
+   - Execute **ONLY ONE PHASE PER TURN**, starting with **Phase 1**.
+   - Before starting Phases 2, 3, or 4, read `PROGRESS.txt` at the repository root to verify exact struct names, method signatures, and file paths.
+   - Before concluding any phase, verify that all Swift files in the phase have matching imports, valid syntax, and zero placeholder `// TODO` stubs.
+   - Append two structured sections to `PROGRESS.txt` at the end of each phase:
+     - `## Phase X: What Was Built` (exact file paths, types, and public signatures)
+     - `## Phase X: How The Code Works` (audio graph wiring, caching flow, concurrency boundaries, and exact integration hooks for Phase X+1)
+   - After updating `PROGRESS.txt`, **STOP** and ask the user to confirm before proceeding to the next phase.
+
+---
+
+## 1. Exact Repository Layout
+
+```text
+├── project.yml                             # XcodeGen spec (iOS 18.0+, iPhone 17 Pro Max target, zero deps)
+├── .github/
+│   └── workflows/
+│       └── build-ipa.yml                   # GitHub Actions macos-latest unsigned .ipa builder
+├── PROGRESS.txt                            # Sequential build state & architecture log
+└── Sources/
+    ├── App/
+    │   ├── OLEDPlayerApp.swift             # @main entry, locked dark mode, SwiftData ModelContainer
+    │   ├── AppIntents.swift                # iPhone 17 Pro Max Action Button & Siri Shortcuts (AppIntents)
+    │   └── Info.plist                      # UIBackgroundModes: audio, Dark UI, iTunes File Sharing
+    ├── Core/
+    │   ├── Audio/
+    │   │   ├── AudioEngineManager.swift    # Dual-node AVAudioEngine, crossfade, 6-band EQ, TimePitch, Reverb, Limiter, FFT, A-B Loop, Sleep Timer
+    │   │   ├── NowPlayingManager.swift     # MPNowPlayingInfoCenter, MPRemoteCommandCenter, interruptions
+    │   │   ├── StreamCacheManager.swift    # 500 MB LRU Caches/StreamCache + Documents/OfflineAudio + smart prefetch
+    │   │   └── HapticsManager.swift        # CoreHaptics tactile feedback (vinyl drop, 0dB EQ detents, gestures)
+    │   ├── Sources/
+    │   │   ├── LocalFileImporter.swift     # .fileImporter (MP3/M4A/FLAC/WAV) + AVAsset tag extractor
+    │   │   ├── InnerTubeService.swift      # Pure-Swift audio-only YouTube search, playlist importer & player + JSC fallback
+    │   │   ├── SponsorBlockService.swift   # sponsor.ajay.app skip segments actor
+    │   │   └── AudiusService.swift         # api.audius.co host discovery, search & stream burst-loader
+    │   ├── Lyrics/
+    │   │   └── LRCLIBService.swift         # lrclib.net LRC fetcher & binary-search timestamp parser
+    │   ├── Power/
+    │   │   └── PowerMonitor.swift          # Background/Lock/AOD/Low Power Mode GPU & DSP bypass gate
+    │   └── Persistence/
+    │       ├── Models.swift                # SwiftData @Model Track, Playlist, PlayHistoryEvent
+    │       └── LibraryBackupManager.swift  # JSON export/import + playback session state restoration
+    └── UI/
+        ├── Theme/
+        │   └── OLEDTheme.swift             # #000000 canvas, #0E0E11/#16161A cards, 0.5pt hairlines
+        ├── Components/
+        │   ├── AmbientMeshBackground.swift # 4-color CoreImage CIKMeans mesh over #000000
+        │   ├── InteractiveAlbumArt.swift   # 3D tilt gesture card + swipe-to-skip + spinning vinyl/tonearm
+        │   ├── SpectrumVisualizerView.swift# 32-bar real-time Canvas FFT visualizer
+        │   ├── SyncedLyricsView.swift      # Depth-of-field LRC lyrics with tap-to-seek
+        │   ├── AudioRoutePickerButton.swift# Native AVRoutePickerView for AirPods / AirPlay switching
+        │   ├── MiniPlayerBar.swift         # Persistent glass mini-player pill (thumb-zone anchored)
+        │   └── FloatingTabDock.swift       # Floating translucent pill navigation dock
+        └── Screens/
+            ├── HomeView.swift              # 2x4 Quick Picks grid, Heavy Rotation, Recently Played
+            ├── SearchView.swift            # Bottom-anchored search + source switcher (Library | YouTube | Audius)
+            ├── LibraryView.swift           # Smart Playlists, Custom Playlists, Offline Saved, Local Imports, JSON Backup
+            ├── PlaylistDetailView.swift    # Full playlist manager: reorder, batch save offline, YouTube playlist URL import
+            ├── NowPlayingSheet.swift       # Full-screen 6.9" OLED audio player, queue, sleep timer, A-B loop, route picker
+            ├── QueueSheet.swift            # Drag-to-reorder Up Next queue, shuffle, repeat modes
+            ├── EqualizerSheet.swift        # 6-band EQ, presets, Speed/Pitch & Reverb, Loudness Limiter, 0-12s crossfade
+            ├── DrivingModeView.swift       # High-contrast oversized minimalist Driving/Gym UI
+            ├── WrappedReceiptSheet.swift   # Shareable True-Black OLED listening stats PNG receipt
+            └── SettingsView.swift          # Cache readout/purge, SponsorBlock, custom proxy URL
+```
+
+---
+
+## 2. Phase-by-Phase Technical Specifications
+
+### PHASE 1: Build Pipeline, Persistence, LRU Cache & CoreAudio Engine
+
+#### 1.1 `project.yml` & `.github/workflows/build-ipa.yml`
+Generate valid, ready-to-run YAML files:
+- **`project.yml`**:
+  - `name: OLEDPlayer`, `deploymentTarget: { iOS: "18.0" }`, `TARGETED_DEVICE_FAMILY: "1"` (iPhone portrait-optimized for iPhone 17 Pro Max), `PRODUCT_BUNDLE_IDENTIFIER: com.local.oledplayer`, `SWIFT_VERSION: "5.9"`, `GENERATE_INFOPLIST_FILE: NO`, `INFOPLIST_FILE: Sources/App/Info.plist`.
+  - Link system SDK frameworks: `SwiftUI`, `SwiftData`, `AVFoundation`, `AVKit`, `MediaPlayer`, `CoreImage`, `CoreHaptics`, `AppIntents`, `UIKit`, `JavaScriptCore`, `Accelerate`, `UniformTypeIdentifiers`.
+- **`.github/workflows/build-ipa.yml`**:
+  - Trigger on `push` to `main` and `workflow_dispatch`.
+  - Run on `macos-latest`: install `xcodegen` via Homebrew, run `xcodegen generate`, build with `xcodebuild -project OLEDPlayer.xcodeproj -scheme OLEDPlayer -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO`, copy `build/Build/Products/Release-iphoneos/OLEDPlayer.app` into `Payload/OLEDPlayer.app`, `zip -r OLEDPlayer-unsigned.ipa Payload`, and upload via `actions/upload-artifact@v4`.
+
+#### 1.2 `Sources/App/Info.plist` & `OLEDPlayerApp.swift`
+- **`Info.plist`**:
+  - `UIBackgroundModes`: `["audio"]`
+  - `UIUserInterfaceStyle`: `"Dark"`
+  - `UISupportedInterfaceOrientations`: `["UIInterfaceOrientationPortrait"]`
+  - `UIFileSharingEnabled`: `true`
+  - `LSSupportsOpeningDocumentsInPlace`: `true`
+  - `NSAppTransportSecurity`: `{ "NSAllowsArbitraryLoads": true }`
+- **`OLEDPlayerApp.swift`**:
+  - Initialize SwiftData `ModelContainer(for: Track.self, Playlist.self, PlayHistoryEvent.self)`.
+  - Force `.preferredColorScheme(.dark)` on the root view hierarchy.
+
+#### 1.3 `Sources/Core/Persistence/Models.swift`
+- **`TrackSource` (`Codable, Hashable, Sendable`)**:
+  - `.localFile(relativePath: String)` (relative to `Documents/LocalAudio/`)
+  - `.youtubeInnerTube(videoID: String)` (audio-only `itag 140` stream identifier—never plays video)
+  - `.audiusStream(trackID: String)`
+- **`@Model final class Track`**:
+  - `id: UUID`, `title: String`, `artist: String`, `album: String`, `duration: TimeInterval`, `source: TrackSource`, `artworkURL: String?`, `cachedArtworkData: Data?`, `isSavedOffline: Bool`, `offlineRelativePath: String?`, `isFavorite: Bool`, `playCount: Int`, `dateAdded: Date`, `lastPlayedAt: Date?`.
+- **`@Model final class Playlist`**:
+  - `id: UUID`, `name: String`, `subtitle: String?`, `symbolName: String` (SF Symbol icon, default `"music.note.list"`), `accentHex: String` (default `"#38BDF8"`), `createdAt: Date`, `trackOrderIDs: [UUID]` (preserves exact user drag-to-reorder sequence), `@Relationship(deleteRule: .nullify) var tracks: [Track]`.
+- **`@Model final class PlayHistoryEvent`**:
+  - `id: UUID`, `trackID: UUID`, `trackTitle: String`, `artistName: String`, `sourceType: String`, `playedAt: Date`, `secondsListened: TimeInterval`.
+
+#### 1.4 `Sources/Core/Audio/StreamCacheManager.swift` (`actor`)
+- Manage `Library/Caches/StreamCache/` with a **500 MB (`524_288_000` bytes) LRU eviction budget**:
+  - Update file modification date on every cache hit.
+  - After every write, compute directory size; if `> 500 MB`, sort files by `.contentModificationDateKey` ascending and delete oldest files until total size `<= 425 MB` (85% watermark).
+  - Provide `promoteToOffline(cachedURL: URL, fileName: String) throws -> String` to copy into `Documents/OfflineAudio/` and return the relative path.
+  - Provide `currentCacheSizeBytes() -> Int64` and `purgeAllCache() throws`.
+
+#### 1.5 `Sources/Core/Audio/AudioEngineManager.swift`, `NowPlayingManager.swift` & `HapticsManager.swift`
+- **Dual-Node Audio Graph + TimePitch/Reverb + Anti-Clipping Loudness Limiter**:
+  - Nodes: `playerA = AVAudioPlayerNode()`, `playerB = AVAudioPlayerNode()`, `crossfadeMixer = AVAudioMixerNode()`, `timePitchNode = AVAudioUnitTimePitch()`, `eqNode = AVAudioUnitEQ(numberOfBands: 6)`, `reverbNode = AVAudioUnitReverb()`, `limiterNode = AVAudioUnitEffect(audioComponentDescription: kAudioUnitType_Effect / kAudioUnitSubType_PeakLimiter)`.
+  - Connect: `playerA -> crossfadeMixer`, `playerB -> crossfadeMixer`, `crossfadeMixer -> timePitchNode -> eqNode -> reverbNode -> limiterNode -> engine.mainMixerNode -> engine.outputNode`.
+  - Configure the 6 EQ bands (`AVAudioUnitEQFilterType.parametric`, `bandwidth: 1.0`, `bypass: false`):
+    - Band 0: `60 Hz`, Band 1: `150 Hz`, Band 2: `400 Hz`, Band 3: `1000 Hz`, Band 4: `2400 Hz`, Band 5: `15000 Hz`.
+  - **Playback Speed (`0.5x`–`2.0x`), Pitch (`-600` to `+600` cents), & Studio Reverb (`0%`–`60%`):**
+    - Allow "Slowed + Reverb", "Nightcore", or podcast speed-up natively via `timePitchNode` and `reverbNode`. Automatically set `timePitchNode.bypass = true` when `rate == 1.0 && pitch == 0.0`, and `reverbNode.bypass = true` when `wetDryMix == 0` for zero idle DSP battery draw.
+  - **Equal-Power Crossfade (`0.0s` to `12.0s`) & Gapless Scheduling**:
+    - Track active deck (`activeDeck: Deck = .a`). When transitioning with `crossfadeDuration > 0`, schedule the incoming `AVAudioFile` on the inactive deck at `volume = 0.0`, start it, and run a `16 ms` (`60 Hz`) interpolation timer using equal-power curves:
+      - Outgoing volume: $\cos(\frac{\pi}{2} \cdot t)$
+      - Incoming volume: $\sin(\frac{\pi}{2} \cdot t)$
+      where $t \in [0, 1]$, stopping and resetting the outgoing player node once $t = 1$.
+    - When `crossfadeDuration == 0`, schedule back-to-back segments via `scheduleFile(_:at:completionCallbackType: .dataPlayedBack)` for sample-accurate gapless playback.
+  - **A-B Loop Support:**
+    - Store `loopPointA: TimeInterval?` and `loopPointB: TimeInterval?`. When both are set and `currentTime >= loopPointB`, automatically seek back to `loopPointA`.
+  - **Smart Next-Track Prefetching:**
+    - When the active track reaches `75%` progress (or `<= 20s` remaining), trigger an async background prefetch of the next queued track into `StreamCacheManager` so crossfades and gapless transitions between YouTube/Audius tracks happen with zero buffering pause.
+  - **Sleep Timer with 10-Second Fade-Out:**
+    - Support `15m`, `30m`, `45m`, `60m`, and `End of Current Track`. Over the final 10 seconds of a timed countdown, smoothly ramp `engine.mainMixerNode.outputVolume` from `1.0` to `0.0`, pause playback cleanly, and restore volume to `1.0` for the next session.
+  - **Queue & Session Persistence:**
+    - Manage `queue: [Track]`, `currentIndex: Int`, `isShuffled: Bool`, `repeatMode: RepeatMode` (`.off`, `.all`, `.one`). Persist the current track ID, queue order, and playback timestamp to `UserDefaults` on pause/background so reopening the app resumes seamlessly.
+  - **Real-Time 32-Band `vDSP` FFT Visualizer Tap**:
+    - Install a `1024`-frame tap on `eqNode` (`bus: 0`) ONLY when `PowerMonitor.shared.isVisualRenderingActive == true`.
+    - Apply a Hann window (`vDSP_hann_window`), perform real forward FFT (`vDSP_create_fftsetup` + `vDSP_fft_zrip`), compute magnitudes (`vDSP_zvmags`), group into **32 logarithmic frequency bins (`20 Hz` to `16 kHz`)**, normalize to `0.0...1.0`, and publish `fftMagnitudes: [Float]` on `@MainActor`.
+- **`NowPlayingManager.swift`**:
+  - Configure `AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)` and `.setActive(true)`.
+  - Wire `MPRemoteCommandCenter` (`play`, `pause`, `togglePlayPause`, `nextTrack`, `previousTrack`, `changePlaybackPosition`) and publish metadata + `MPMediaItemArtwork` to `MPNowPlayingInfoCenter.default()` (populating iPhone 17 Pro Max Lock Screen & Dynamic Island).
+  - Observe `AVAudioSession.routeChangeNotification` (auto-pause on `.oldDeviceUnavailable`) and `AVAudioSession.interruptionNotification`.
+- **`HapticsManager.swift` (`CoreHaptics`)**:
+  - Provide tactile Taptic Engine patterns: mechanical "needle drop" when the vinyl tonearm lands, micro-detent ticks when sliding an EQ band across `0.0 dB`, and crisp confirmation taps on swipe-to-queue and play/pause.
+
+---
+
+### PHASE 2: Server-Free Audio-Only Sources (Local Files, Native Swift InnerTube & Audius)
+
+#### 2.1 `Sources/Core/Sources/LocalFileImporter.swift`
+- Accept `.mp3`, `.m4a`, `.flac`, `.wav` via `UTType`.
+- Copy security-scoped URLs into `Documents/LocalAudio/<UUID>.<ext>`.
+- Extract `commonMetadata` (`title`, `artist`, `albumName`, `artwork`) via `AVURLAsset.load(.commonMetadata)` and `load(.duration)`. Downsample artwork to `480×480` JPEG (`0.8` quality).
+
+#### 2.2 `Sources/Core/Sources/InnerTubeService.swift` (`actor`)
+Implement a pure-Swift **audio-only** YouTube InnerTube extractor requiring **zero external packages** and **zero video playback**:
+1. **Search (`POST https://www.youtube.com/youtubei/v1/search?prettyPrint=false`)**:
+   - Payload uses `WEB` client context with `"params": "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"`.
+   - Parse `videoRenderer` objects for `videoId`, `title`, `ownerText`, `lengthText`, and static square-cropped album cover art (`https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg`).
+   - **Automatic Title Sanitizer:** Provide a clean helper that strips clutter like `(Official Music Video)`, `[Official Audio]`, `(Lyrics)`, `[4K]`, and `ft.` formatting so library & Lock Screen titles look like a native music app.
+2. **YouTube Playlist URL / ID Importer (`POST https://www.youtube.com/youtubei/v1/browse?prettyPrint=false`)**:
+   - Accept any pasted YouTube or YouTube Music playlist URL (`?list=PL...` or `VLPL...`), extract the `list` ID, and POST `{"context": ..., "browseId": "VL\(playlistID)"}` to `/youtubei/v1/browse`.
+   - Parse `playlistVideoRenderer` items into `[Track]` records and create a local SwiftData `Playlist` in one tap.
+3. **Audio-Only Stream Resolution (`POST https://www.youtube.com/youtubei/v1/player?prettyPrint=false`)**:
+   - Attempt client contexts in order until `streamingData.adaptiveFormats` is returned:
+     - **Client 1 (`IOS`):** `clientName: "IOS"`, `clientVersion: "19.29.1"`, `deviceMake: "Apple"`, `deviceModel: "iPhone18,2"`, `osName: "iOS"`, `osVersion: "19.0"`.
+     - **Client 2 (`TVHTML5_SIMPLY_EMBEDDED_PLAYER`):** `clientName: "TVHTML5_SIMPLY_EMBEDDED_PLAYER"`, `clientVersion: "2.0"`.
+     - **Client 3 (Optional Custom Override):** If `@AppStorage("customProxyURL")` is non-empty, query Invidious/Piped schema for `itag == 140` / `audio/mp4`.
+   - Filter `streamingData.adaptiveFormats` strictly for **`itag == 140`** (fallback: `"audio/mp4"`). Discard all video tracks.
+   - **On-Device `JavaScriptCore` Cipher/Throttle Evaluator:** Use `JSContext()` (`import JavaScriptCore`) if a stream requires `signatureCipher` or `n`-parameter transformation.
+4. **Battery-Saving Burst-to-Cache Audio Playback**:
+   - Download the resolved `itag 140` `.m4a` audio file (~3.3 MB) via `URLSession.shared.download(from:)` directly into `StreamCacheManager` (`<videoID>_140.m4a`) so the modem immediately enters sleep state while `AVAudioEngine` decodes natively on A19 Pro hardware AAC silicon.
+
+#### 2.3 `Sources/Core/Sources/SponsorBlockService.swift` (`actor`)
+- Query `GET https://sponsor.ajay.app/api/skipSegments?videoID=\(videoID)&categories=%5B%22sponsor%22,%22intro%22,%22outro%22,%22selfpromo%22,%22music_offtopic%22%5D` and automatically skip non-music segments during playback.
+
+#### 2.4 `Sources/Core/Sources/AudiusService.swift` (`actor`)
+- Discover host via `GET https://api.audius.co`, search `/v1/tracks/search`, and burst-download `/v1/tracks/\(trackID)/stream` into `StreamCacheManager`.
+
+---
+
+### PHASE 3: iPhone 17 Pro Max True-Black OLED UI, Playlists, Signature Motion & `LRCLIB` Lyrics
+
+#### 3.1 `Sources/UI/Theme/OLEDTheme.swift`
+- Strict True-Black palette (`#000000` canvas, `#0E0E11` / `#16161A` elevated cards, `0.5pt` hairline borders, `bottomDockClearance = 136`, dynamic accent tint).
+
+#### 3.2 Signature Motion & Audio Components
+- **`AmbientMeshBackground.swift`**: 4-color `CoreImage` (`CIKMeans`) slow-breathing mesh over `#000000` capped at `0.28` opacity.
+- **`InteractiveAlbumArt.swift`**: `340×340pt` container with `Cover` (3D tilt + swipe left/right to skip + double-tap to Favorite) and `Vinyl` (spinning grooved disc + animated tonearm + `HapticsManager.vinylNeedleDrop()`). Never renders video.
+- **`SpectrumVisualizerView.swift`**: 32-bar SwiftUI `Canvas` FFT visualizer with asymmetric attack/decay smoothing.
+- **`AudioRoutePickerButton.swift`**: `UIViewRepresentable` wrapping `AVRoutePickerView` (styled in crisp white/accent) for instant AirPods / AirPlay / Bluetooth output switching.
+- **`LRCLIBService.swift` & `SyncedLyricsView.swift`**: `lrclib.net` timestamped lyrics with `24pt` bold active line, depth-of-field blur on surrounding lines, and tap-to-seek.
+
+#### 3.3 Full Playlist System & Ergonomic 6.9-Inch Screens
+- **`FloatingTabDock.swift` & `MiniPlayerBar.swift`**: Thumb-zone anchored floating glass dock (`Home`, `Search`, `Library`, `Settings`) + expanding mini-player pill directly above it.
+- **`HomeView.swift`**: 2×4 Quick Picks grid, Heavy Rotation shelf, and Recently Played list.
+- **`SearchView.swift`**: Bottom-anchored thumb search bar + segmented source switcher (`Library` | `YouTube` | `Audius`), `350ms` debounced search, `swipeActions` (`Play Next`, `Add to Queue`), and context menu (`Add to Playlist`, `Save Offline`).
+- **`LibraryView.swift` & `PlaylistDetailView.swift`**:
+  - **Auto-Generated Smart Playlists:** 2×2 top grid for **Favorites**, **Most Played**, **Recently Added**, and **Offline Ready**.
+  - **Custom Playlists:** Create new playlists (with custom name, SF Symbol icon, and accent color), **Import YouTube Playlist URL** button (pasting any YouTube/YT Music playlist link), and view all custom playlists with track count & total duration.
+  - **`PlaylistDetailView.swift`:** Play All / Shuffle All buttons, **Download Entire Playlist Offline** batch button with progress indicator, drag-to-reorder tracks (updating `trackOrderIDs`), swipe-to-remove, and an inline **Edit Track Metadata** sheet (to rename title/artist/album).
+- **`NowPlayingSheet.swift`, `QueueSheet.swift`, `EqualizerSheet.swift` & `DrivingModeView.swift`**:
+  - Full-screen 6.9" OLED player with `AmbientMeshBackground`, `InteractiveAlbumArt` / `SyncedLyricsView` switcher, `SpectrumVisualizerView`, bottom-anchored scrubber and `68×68pt` transport controls, **Audio Route Picker (`AudioRoutePickerButton`)**, **Sleep Timer**, **A-B Loop toggle**, **QueueSheet** (drag-to-reorder, Shuffle, Repeat), **EqualizerSheet** (6-band EQ with `0 dB` haptic detents, presets, **Speed/Pitch & Studio Reverb** controls, Loudness Limiter toggle, `0–12s` crossfade slider), and **Driving / Gym Mode** (`DrivingModeView`).
+
+---
+
+### PHASE 4: `PowerMonitor`, Action Button `AppIntents`, Wrapped Receipt & JSON Backup
+
+#### 4.1 `Sources/Core/Power/PowerMonitor.swift` (`@Observable @MainActor`)
+- Observe backgrounding, hardware screen lock (`protectedDataWillBecomeUnavailableNotification`), brightness zero, and Low Power Mode.
+- When `isVisualRenderingActive == false`: pause all `Canvas` / `CoreImage` / vinyl animations (letting LTPO drop to `1 Hz`) and remove the `vDSP` FFT mixer tap so background CPU usage stays near zero.
+- Automatically bypass `eqNode` (when flat), `timePitchNode` (when `1.0x` / `0` cents), and `reverbNode` (when `0%` wet) so unused DSP nodes consume zero battery.
+
+#### 4.2 `Sources/App/AppIntents.swift` (iPhone 17 Pro Max Action Button & Siri)
+- Implement native `AppIntents` (`AppShortcutsProvider`) so the user can bind the **iPhone 17 Pro Max Action Button** or ask Siri:
+  - `TogglePlaybackIntent` ("Toggle Music in OLEDPlayer")
+  - `PlayFavoritesIntent` ("Shuffle Favorites in OLEDPlayer")
+  - `OpenDrivingModeIntent` ("Start Driving Mode in OLEDPlayer")
+  - `PlayNamedPlaylistIntent` ("Play [Playlist] in OLEDPlayer")
+
+#### 4.3 `Sources/UI/Screens/WrappedReceiptSheet.swift`
+- Aggregate `PlayHistoryEvent` records into a shareable `1320×2868` True-Black OLED "Receipt" PNG via `ImageRenderer` + `ShareLink`.
+
+#### 4.4 `Sources/Core/Persistence/LibraryBackupManager.swift` & `SettingsView.swift`
+- Export/import a complete `.json` backup containing all `Track`s (including YouTube `videoID`s and Audius `trackID`s), `Playlist`s (including `trackOrderIDs`, icons, and colors), `PlayHistoryEvent` logs, and EQ presets via `.fileExporter` / `.fileImporter` so everything survives weekly 7-day Sideloadly re-signs.
+- Wire `SettingsView` with Stream Cache size readout + purge, SponsorBlock toggle, custom Invidious/Piped override URL, and Low Power Visuals Override toggle.
+
+---
+
+## 3. Begin Execution Now
+Start with **Phase 1** only. Build all Phase 1 files completely with zero placeholders, write the Phase 1 summary to `PROGRESS.txt`, and wait for my confirmation before starting Phase 2.
