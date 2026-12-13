@@ -118,23 +118,36 @@ struct MainTabContainerView: View {
         ZStack(alignment: .bottom) {
             OLEDTheme.canvas.ignoresSafeArea()
 
-            Group {
-                switch selectedTab {
-                case .home:
-                    HomeView(
-                        audioEngine: audioEngine,
-                        accentColor: accentColor,
-                        onNavigateToSearch: {
-                            selectedTab = .search
-                        }
-                    )
-                case .search:
-                    SearchView(audioEngine: audioEngine, accentColor: accentColor)
-                case .library:
-                    LibraryView(audioEngine: audioEngine, accentColor: accentColor)
-                case .settings:
-                    SettingsView(audioEngine: audioEngine, accentColor: accentColor)
+            ZStack {
+                Group {
+                    switch selectedTab {
+                    case .home:
+                        HomeView(
+                            audioEngine: audioEngine,
+                            accentColor: accentColor,
+                            onNavigateToSearch: {
+                                selectedTab = .search
+                            }
+                        )
+                    case .search:
+                        SearchView(audioEngine: audioEngine, accentColor: accentColor)
+                    case .youtube:
+                        Color.clear
+                    case .library:
+                        LibraryView(audioEngine: audioEngine, accentColor: accentColor)
+                    case .settings:
+                        SettingsView(audioEngine: audioEngine, accentColor: accentColor)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                YouTubeWebView(
+                    audioEngine: audioEngine,
+                    isVisible: selectedTab == .youtube,
+                    accentColor: accentColor
+                )
+                .opacity(selectedTab == .youtube ? 1 : 0)
+                .allowsHitTesting(selectedTab == .youtube)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -144,8 +157,10 @@ struct MainTabContainerView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                MiniPlayerBar(audioEngine: audioEngine, accentColor: accentColor) {
-                    showNowPlayingSheet = true
+                if selectedTab != .youtube {
+                    MiniPlayerBar(audioEngine: audioEngine, accentColor: accentColor) {
+                        showNowPlayingSheet = true
+                    }
                 }
 
                 FloatingTabDock(selectedTab: $selectedTab, accentColor: accentColor)

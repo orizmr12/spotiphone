@@ -4,6 +4,7 @@ import SwiftUI
 enum AppTab: String, CaseIterable, Identifiable {
     case home = "Home"
     case search = "Search"
+    case youtube = "YouTube"
     case library = "Library"
     case settings = "Settings"
 
@@ -15,6 +16,8 @@ enum AppTab: String, CaseIterable, Identifiable {
             return "house.fill"
         case .search:
             return "magnifyingglass"
+        case .youtube:
+            return "play.rectangle.fill"
         case .library:
             return "square.stack.fill"
         case .settings:
@@ -29,7 +32,7 @@ struct FloatingTabDock: View {
     var accentColor: Color = OLEDTheme.accentDefault
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             ForEach(AppTab.allCases) { tab in
                 let isSelected = selectedTab == tab
                 Button {
@@ -42,9 +45,10 @@ struct FloatingTabDock: View {
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: tab.symbolName)
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 16, weight: .semibold))
                         Text(tab.rawValue)
-                            .font(.caption2.weight(.semibold))
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
                     }
                     .foregroundStyle(isSelected ? accentColor : Color.white.opacity(0.62))
                     .frame(maxWidth: .infinity)

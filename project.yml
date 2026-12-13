@@ -35,3 +35,4 @@ targets:
       - sdk: JavaScriptCore.framework
       - sdk: Accelerate.framework
       - sdk: UniformTypeIdentifiers.framework
+      - sdk: WebKit.framework

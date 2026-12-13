@@ -12,6 +12,7 @@ enum InnerTubeError: LocalizedError, Sendable {
     case invalidPlaylistURL
     case emptyPlaylist
     case cipherEvaluationFailed
+    case gvsForbidden
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +30,8 @@ enum InnerTubeError: LocalizedError, Sendable {
             return "No playable tracks found in this playlist."
         case .cipherEvaluationFailed:
             return "Unable to decipher protected audio stream URL."
+        case .gvsForbidden:
+            return "YouTube blocked direct download (HTTP 403). Use the YouTube tab, Audius, Local Files, or set a Custom Proxy URL in Settings."
         }
     }
 }
@@ -263,23 +266,23 @@ actor InnerTubeService {
 
     // MARK: - 3. Audio-Only Stream Resolution (itag 140 / audio/mp4)
 
-    /// Resolves a direct audio-only itag 140 / audio/mp4 stream URL across IOS, TVHTML5, and optional custom proxy.
+    /// Resolves a direct audio-only itag 140 / audio/mp4 stream URL, prioritizing any user-configured Custom Proxy URL first.
     func resolveAudioStreamURL(for videoID: String) async throws -> URL {
-        // Client 1: IOS
-        if let url = try? await resolveWithIOSClient(videoID: videoID) {
-            return url
-        }
-
-        // Client 2: TVHTML5_SIMPLY_EMBEDDED_PLAYER
-        if let url = try? await resolveWithTVEmbeddedClient(videoID: videoID) {
-            return url
-        }
-
-        // Client 3: Optional Custom Invidious / Piped Override
+        // Client 1 (Priority): Optional Custom Invidious / Piped Proxy Override
         let customProxy = UserDefaults.standard.string(forKey: "customProxyURL")?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !customProxy.isEmpty,
            let url = try? await resolveWithCustomProxy(baseURLString: customProxy, videoID: videoID) {
+            return url
+        }
+
+        // Client 2: IOS
+        if let url = try? await resolveWithIOSClient(videoID: videoID) {
+            return url
+        }
+
+        // Client 3: TVHTML5_SIMPLY_EMBEDDED_PLAYER
+        if let url = try? await resolveWithTVEmbeddedClient(videoID: videoID) {
             return url
         }
 
@@ -312,6 +315,9 @@ actor InnerTubeService {
 
         if let httpResponse = response as? HTTPURLResponse,
            !(200...299).contains(httpResponse.statusCode) {
+            if httpResponse.statusCode == 403 {
+                throw InnerTubeError.gvsForbidden
+            }
             throw InnerTubeError.networkFailed("HTTP \(httpResponse.statusCode)")
         }
 
@@ -698,6 +704,9 @@ actor InnerTubeService {
 
         if let httpResponse = response as? HTTPURLResponse,
            !(200...299).contains(httpResponse.statusCode) {
+            if httpResponse.statusCode == 403 {
+                throw InnerTubeError.gvsForbidden
+            }
             throw InnerTubeError.networkFailed("HTTP \(httpResponse.statusCode)")
         }
 
@@ -711,6 +720,9 @@ actor InnerTubeService {
         let (data, response) = try await session.data(from: url)
         if let httpResponse = response as? HTTPURLResponse,
            !(200...299).contains(httpResponse.statusCode) {
+            if httpResponse.statusCode == 403 {
+                throw InnerTubeError.gvsForbidden
+            }
             throw InnerTubeError.networkFailed("HTTP \(httpResponse.statusCode)")
         }
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
