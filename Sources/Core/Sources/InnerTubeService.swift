@@ -54,6 +54,8 @@ actor InnerTubeService {
     private static let searchURLString = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
     private static let browseURLString = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false"
     private static let playerURLString = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+    private static let iosClientVersion = "20.10.4"
+    private static let iosUserAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
     private init() {
         let config = URLSessionConfiguration.default
@@ -295,10 +297,7 @@ actor InnerTubeService {
 
         let streamURL = try await resolveAudioStreamURL(for: videoID)
         var request = URLRequest(url: streamURL)
-        request.setValue(
-            "com.google.ios.youtube/19.29.1 (iPhone18,2; U; CPU iOS 19_0 like Mac OS X)",
-            forHTTPHeaderField: "User-Agent"
-        )
+        request.setValue(Self.iosUserAgent, forHTTPHeaderField: "User-Agent")
 
         let tempURL: URL
         let response: URLResponse
@@ -325,11 +324,11 @@ actor InnerTubeService {
         let context: [String: Any] = [
             "client": [
                 "clientName": "IOS",
-                "clientVersion": "19.29.1",
+                "clientVersion": Self.iosClientVersion,
                 "deviceMake": "Apple",
-                "deviceModel": "iPhone18,2",
+                "deviceModel": "iPhone16,2",
                 "osName": "iOS",
-                "osVersion": "19.0",
+                "osVersion": "18.3.2.22D82",
                 "hl": "en",
                 "gl": "US"
             ]
@@ -340,9 +339,17 @@ actor InnerTubeService {
             "contentCheckOk": true,
             "racyCheckOk": true
         ]
-        let userAgent = "com.google.ios.youtube/19.29.1 (iPhone18,2; U; CPU iOS 19_0 like Mac OS X)"
-        let root = try await postJSON(urlString: Self.playerURLString, body: payload, userAgent: userAgent)
-        return try await extractAudioOnlyFormatURL(from: root, videoID: videoID)
+        let headers = [
+            "X-YouTube-Client-Name": "5",
+            "X-YouTube-Client-Version": Self.iosClientVersion
+        ]
+        let root = try await postJSON(
+            urlString: Self.playerURLString,
+            body: payload,
+            userAgent: Self.iosUserAgent,
+            extraHeaders: headers
+        )
+        return try await extractAudioOnlyFormatURL(from: root, videoID: videoID, skipNTransform: true)
     }
 
     private func resolveWithTVEmbeddedClient(videoID: String) async throws -> URL {
@@ -405,7 +412,11 @@ actor InnerTubeService {
         throw InnerTubeError.noAudioStreamFound
     }
 
-    private func extractAudioOnlyFormatURL(from root: [String: Any], videoID: String) async throws -> URL {
+    private func extractAudioOnlyFormatURL(
+        from root: [String: Any],
+        videoID: String,
+        skipNTransform: Bool = false
+    ) async throws -> URL {
         guard let streamingData = root["streamingData"] as? [String: Any],
               let adaptiveFormats = streamingData["adaptiveFormats"] as? [[String: Any]] else {
             throw InnerTubeError.noAudioStreamFound
@@ -426,6 +437,9 @@ actor InnerTubeService {
         for format in prioritized {
             if let directURLString = format["url"] as? String,
                let directURL = URL(string: directURLString) {
+                if skipNTransform {
+                    return directURL
+                }
                 if let transformed = try? await applyNParameterTransformIfNeeded(to: directURL, videoID: videoID) {
                     return transformed
                 }
@@ -651,7 +665,8 @@ actor InnerTubeService {
     private func postJSON(
         urlString: String,
         body: [String: Any],
-        userAgent: String?
+        userAgent: String?,
+        extraHeaders: [String: String] = [:]
     ) async throws -> [String: Any] {
         guard let url = URL(string: urlString) else {
             throw InnerTubeError.invalidURL
@@ -662,6 +677,9 @@ actor InnerTubeService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let userAgent {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        for (header, value) in extraHeaders {
+            request.setValue(value, forHTTPHeaderField: header)
         }
 
         do {
